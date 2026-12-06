@@ -18,7 +18,7 @@ Current routing behavior is **per session**, not per model request. A session ke
 ## Requirements
 
 - DeepSeek Harness 0.2.x;
-- Python 3 available as `python3`;
+- Python 3 available as `python3`, or another interpreter path configured in `python`;
 - a desktop or web profile whose model route uses the pi-ai adapter;
 - one local credential file containing two or more API-key slots.
 
@@ -117,7 +117,7 @@ python3 scripts/key-pool.py status \
 - Desktop sessions pin a key per session; rotation is not yet per model request.
 - No mid-stream failover after partial output has been produced.
 - No settings UI; configuration is YAML-only.
-- The helper uses `fcntl.flock()` and is therefore Unix-oriented.
+- The helper uses `fcntl.flock()` on POSIX hosts and a one-byte `msvcrt` lock on Windows; Windows shared reads degrade to exclusive locks.
 
 ## License
 

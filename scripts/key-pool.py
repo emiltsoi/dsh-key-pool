@@ -83,13 +83,18 @@ Stdlib only.
 
 import argparse
 import contextlib
-import fcntl
+import errno
 import json
 import os
 import re
 import sys
 import tempfile
 import time
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 DEFAULT_PREFIX = "KEY_POOL_API_KEY_"
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -247,24 +252,50 @@ def save_state(path, st):
             os.close(dfd)
 
 
+def _lock_fd(fd, exclusive):
+    if os.name != "nt":
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        return
+    if os.fstat(fd).st_size == 0:
+        os.write(fd, b"\0")
+    while True:
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            time.sleep(0.05)
+
+
+def _unlock_fd(fd):
+    if os.name != "nt":
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return
+    os.lseek(fd, 0, os.SEEK_SET)
+    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+
 @contextlib.contextmanager
 def locked(path, exclusive=True):
-    """flock() on a SEPARATE lock file.
+    """Cross-process lock on a SEPARATE lock file.
 
     Locking the state file itself would be a bug: save_state() replaces it via
     rename, so the next waiter would hold a lock on an unlinked inode and the
-    mutual exclusion would evaporate. The .lock path is never replaced.
+    mutual exclusion would evaporate. The .lock path is never replaced. Windows
+    has no shared byte-range mode here, so shared access degrades to exclusive.
     """
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, exist_ok=True)
     lock_path = path + ".lock"
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        _lock_fd(fd, exclusive)
         yield
     finally:
         with contextlib.suppress(OSError):
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            _unlock_fd(fd)
         os.close(fd)
 
 
