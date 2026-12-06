@@ -1,0 +1,8 @@
+# dsh-key-pool bundle patch.
+#
+# Host-only plugin. It intercepts pi-ai request preparation for the configured
+# provider route and supplies Authorization from the configured key pool.
+# Secret values are read only inside the host process and are never logged.
+- insert:
+    - id: key-pool
+      name: 'dsh-key-pool'

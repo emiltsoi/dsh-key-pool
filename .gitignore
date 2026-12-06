@@ -1,0 +1,10 @@
+node_modules/
+pnpm-lock.yaml
+.DS_Store
+*.log
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+__pycache__/
