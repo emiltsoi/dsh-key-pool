@@ -104,7 +104,10 @@ An explicit ordered slot list can be supplied to the helper with `DSH_KEY_POOL_S
 - **Prompt cache note**: with `compat.promptCacheKeyMode` the prompt cache key is the session id.
   Swapping API keys per turn means each turn may hit a different account's prompt cache; the cache
   key still identifies the conversation, but cache warmth is per key/account. This is the trade for
-  even pool usage; see the WO notes for the fleet's cache verdict.
+  even pool usage. **Zero's cache/key verdict (2026-12-24):** correctness-safe; keep
+  `prompt_cache_key = sessionId` (do not mix the slot index in, do not clear it); Hermes's 5-key
+  round-robin measured 93.8–99.4% hit with one session id across keys (no split); per-turn pinning
+  protects the dominant cache source. See `docs/CACHE-KEY-VERDICT-20261224.md`.
 
 ## Testing
 
