@@ -2,18 +2,21 @@
 
 Desktop-scoped, round-robin API-key pooling for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`).
 
-`dsh-key-pool` is a host-only plugin for long-lived desktop sessions. It selects one key slot from a local credential file, pins that slot to an interactive session, writes the key only into the matching request's `Authorization` header, and cools a slot after provider-side failures. Key values are never printed or logged by the plugin or helper.
+`dsh-key-pool` is a host-only plugin for long-lived desktop sessions. It selects one key slot from a local credential file once per **turn**, keeps that slot for every model call inside the turn, writes the key only into the matching request's `Authorization` header, and cools a slot after provider-side failures. Key values are never printed or logged by the plugin or helper.
 
 ## What it does
 
 - durable round-robin selection across named environment slots;
-- per-desktop-session key pinning;
+- **per-turn** round-robin: one pick per turn; every model call/step in the turn shares that turn's slot;
 - failure-class cooldowns for rate-limit, credit/quota, auth, and provider errors;
 - atomic state-file updates guarded by `flock()`;
 - shared selection state when multiple local processes use the same state file;
 - secret values stay in the credential file and host process memory.
 
-Current routing behavior is **per session**, not per model request. A session keeps its selected slot until the slot fails or the session ends. Rotation happens when a new session starts or when a replacement slot is needed. The plugin does not currently fail over in the middle of a partially streamed response.
+Current routing behavior is **per turn**, not per model request. A turn (one user message and its whole
+multi-step tool loop) takes the next slot round-robin from the durable cursor; every `llm/stream` and
+`llm-pi-ai/request-headers` call inside that turn reuses the same slot. The next turn in the same
+session takes the next slot — no restart needed to rotate. See "Per-turn rotation" below.
 
 ## Requirements
 
@@ -81,6 +84,39 @@ The plugin is inactive until `provider` is set to the pi-ai route id that should
 
 An explicit ordered slot list can be supplied to the helper with `DSH_KEY_POOL_SLOTS`; the discovery prefix can be overridden with `DSH_KEY_POOL_SLOT_PREFIX`. Normally the plugin passes its configured prefix directly.
 
+## Per-turn rotation
+
+- **Turn boundary**: the plugin subscribes to `session/event` and remembers the open `turn` number per
+  session (`turn/start` sets it, `turn/end` clears it). The assignment key is
+  `provider + model + sessionId + turn` — provider and model still scope the assignment, the turn
+  number makes it per-turn instead of per-session.
+- **One pick per turn**: the first `llm/stream` (or `llm-pi-ai/request-headers`) call of a turn calls
+  the helper's `pick` once and stores the slot; every later call in the same turn — multi-step tool
+  loops included — reads that same assignment. The durable `seq` increments once per pick.
+- **Failure**: an `error` finish classifies the failure (`RATE` 60 s, `CREDIT` 900 s, `AUTH` 3600 s,
+  `PROVIDER` 120 s), applies the cooldown to that slot, and drops the turn's assignment so the next
+  pick (same turn or next turn) skips the cooled slot. Caller-side aborts/refusals do not cool a slot
+  and leave the turn's assignment in place.
+- **Cleanup**: `turn/end` (and a new `turn/start` that replaces an unfinished one) drops the turn's
+  assignment; nothing leaks across turns.
+- **Anonymous** calls (no `sessionId`) are ephemeral: they still draw the next slot from the pool,
+  and the assignment is removed when that stream ends (it is not pinned beyond the request).
+- **Prompt cache note**: with `compat.promptCacheKeyMode` the prompt cache key is the session id.
+  Swapping API keys per turn means each turn may hit a different account's prompt cache; the cache
+  key still identifies the conversation, but cache warmth is per key/account. This is the trade for
+  even pool usage; see the WO notes for the fleet's cache verdict.
+
+## Testing
+
+```sh
+node test/key-pool.test.mjs
+```
+
+Uses the real bundled `scripts/key-pool.py` helper against a temporary credential file (five fake
+slots) through a fake plugin context: per-turn round robin, multi-step same-slot, provider+model
+scoping, failure/cooldown/drop, abort/refusal no-cool, anonymous ephemeral, turn-boundary hygiene.
+Set `KEY_POOL_TEST_PYTHON` if `python3` is not on PATH.
+
 ## Pool state and cooldowns
 
 Selection state is JSON, atomically replaced and protected by a separate lock file. The cursor is a monotonic sequence number rather than wall-clock time, so simultaneous picks cannot tie and accidentally reuse the same ordering position.
@@ -114,7 +150,8 @@ python3 scripts/key-pool.py status \
 
 ## Limitations
 
-- Desktop sessions pin a key per session; rotation is not yet per model request.
+- Rotation is **per turn**: a multi-step tool loop within one turn uses one slot; the next turn takes
+  the next slot. Rotation is not per individual model request inside a turn (by design).
 - No mid-stream failover after partial output has been produced.
 - No settings UI; configuration is YAML-only.
 - The helper uses `fcntl.flock()` on POSIX hosts and a one-byte `msvcrt` lock on Windows; Windows shared reads degrade to exclusive locks.
